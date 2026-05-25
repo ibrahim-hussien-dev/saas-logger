@@ -6,17 +6,19 @@ const Log = require("../models/Log");
 // @access  Private
 const getDashboardStats = async (req, res, next) => {
   try {
-    const applications = await Application.find({ developer: req.developer._id });
-    const appIds = applications.map(app => app._id);
+    const applications = await Application.find({
+      developer: req.developer._id,
+    });
+    const appIds = applications.map((app) => app._id);
 
     // Total apps
     const totalApps = applications.length;
 
     // Get logs for these apps
     const logs = await Log.find({ application: { $in: appIds } });
-    
+
     // Total logs
-    const totalLogs = logs.length;
+    let totalLogs = 0;
 
     let infoCount = 0;
     let warnCount = 0;
@@ -31,27 +33,30 @@ const getDashboardStats = async (req, res, next) => {
     for (let i = 6; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const dayName = d.toLocaleDateString("en-US", { weekday: 'short' });
+      const dayName = d.toLocaleDateString("en-US", { weekday: "short" });
       // Use date string as key to avoid duplicates on same day of week, but for simplicity:
       timelineDataMap[dayName] = 0;
     }
 
-    logs.forEach(log => {
-      if (log.level === "INFO") infoCount++;
-      if (log.level === "WARN") warnCount++;
-      if (log.level === "ERROR") errorCount++;
+    logs.forEach((log) => {
+      const logCount = log.count || 1;
+      totalLogs += logCount;
+
+      if (log.level === "INFO") infoCount += logCount;
+      if (log.level === "WARN") warnCount += logCount;
+      if (log.level === "ERROR") errorCount += logCount;
 
       // Timeline aggregation
       const logDate = new Date(log.createdAt);
-      const dayName = logDate.toLocaleDateString("en-US", { weekday: 'short' });
+      const dayName = logDate.toLocaleDateString("en-US", { weekday: "short" });
       if (timelineDataMap[dayName] !== undefined) {
-        timelineDataMap[dayName]++;
+        timelineDataMap[dayName] += logCount;
       }
     });
 
-    const timelineData = Object.keys(timelineDataMap).map(key => ({
+    const timelineData = Object.keys(timelineDataMap).map((key) => ({
       name: key,
-      logs: timelineDataMap[key]
+      logs: timelineDataMap[key],
     }));
 
     res.status(200).json({
@@ -60,7 +65,7 @@ const getDashboardStats = async (req, res, next) => {
       infoCount,
       warnCount,
       errorCount,
-      timelineData
+      timelineData,
     });
   } catch (error) {
     next(error);

@@ -8,6 +8,8 @@ const ingestLog = async (req, res, next) => {
   try {
     const { level, message } = req.body;
     const { name } = req.params;
+    const normalizedLevel = level || "INFO";
+    const normalizedMessage = message?.trim();
 
     // Find the application belonging to this developer (developer injected by apiKeyAuth)
     const application = await Application.findOne({
@@ -20,15 +22,27 @@ const ingestLog = async (req, res, next) => {
       throw new Error("Application not found or unauthorized");
     }
 
-    if (!message) {
+    if (!normalizedMessage) {
       res.status(400);
       throw new Error("Log message is required");
     }
 
+    const existingLog = await Log.findOne({
+      application: application._id,
+      level: normalizedLevel,
+      message: normalizedMessage,
+    });
+
+    if (existingLog) {
+      existingLog.count += 1;
+      const updatedLog = await existingLog.save();
+      return res.status(200).json(updatedLog);
+    }
+
     const newLog = await Log.create({
       application: application._id,
-      level: level || "INFO",
-      message,
+      level: normalizedLevel,
+      message: normalizedMessage,
     });
 
     res.status(201).json(newLog);
@@ -104,7 +118,9 @@ const clearLogs = async (req, res, next) => {
 
     await Log.deleteMany({ application: application._id });
 
-    res.status(200).json({ success: true, message: "Logs cleared successfully" });
+    res
+      .status(200)
+      .json({ success: true, message: "Logs cleared successfully" });
   } catch (error) {
     next(error);
   }
@@ -163,14 +179,19 @@ const deleteLog = async (req, res, next) => {
       throw new Error("Application not found");
     }
 
-    const log = await Log.findOneAndDelete({ _id: logId, application: application._id });
+    const log = await Log.findOneAndDelete({
+      _id: logId,
+      application: application._id,
+    });
 
     if (!log) {
       res.status(404);
       throw new Error("Log not found");
     }
 
-    res.status(200).json({ success: true, message: "Log deleted successfully" });
+    res
+      .status(200)
+      .json({ success: true, message: "Log deleted successfully" });
   } catch (error) {
     next(error);
   }
