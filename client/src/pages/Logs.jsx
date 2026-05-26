@@ -1,309 +1,361 @@
-import { useState, useEffect, useRef, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { ArrowLeft, X } from "lucide-react";
 import axiosInstance from "../api/axios";
-import { toast } from "react-hot-toast";
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from "@tanstack/react-table";
-import {
-  Loader2,
-  ArrowLeft,
-  Terminal,
-  Search,
-  Filter,
-  Plus,
-  Layers3,
-} from "lucide-react";
-import useAuthStore from "../store/authStore";
 
 export default function Logs() {
   console.count("LogsPage render");
-  const { name: appName } = useParams();
-  const { user } = useAuthStore();
+
+  const { name } = useParams();
+  const applicationId = name ?? "";
+
+  let userFromStorage = {};
+  try {
+    userFromStorage = JSON.parse(localStorage.getItem("user") || "{}") || {};
+  } catch (parseError) {
+    console.log("LogsPage user parse failed", { parseError });
+    userFromStorage = {};
+  }
+
   const [logs, setLogs] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const abortControllerRef = useRef(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
-  // Create Log State
-  const [isCreating, setIsCreating] = useState(false);
-
-  // Edit Log State
-  const [showEditModal, setShowEditModal] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [editData, setEditData] = useState({
-    id: "",
-    level: "INFO",
-    message: "",
-  });
-
-  // Filters
-  const [level, setLevel] = useState("");
-  const [search, setSearch] = useState("");
-
-  // Pagination
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
-  const loadLogs = useCallback(
-    async ({
-      page: requestedPage = page,
-      level: requestedLevel = level,
-    } = {}) => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createMode, setCreateMode] = useState("one");
+  const [createMessage, setCreateMessage] = useState("");
+  const [createLevel, setCreateLevel] = useState("INFO");
 
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editLogId, setEditLogId] = useState("");
+  const [editMessage, setEditMessage] = useState("");
+  const [editLevel, setEditLevel] = useState("INFO");
 
-      setIsLoading(true);
-      try {
-        const params = new URLSearchParams({
-          page: String(requestedPage),
-          limit: "15",
-        });
+  const lockRef = useRef(false);
+  const abortControllerRef = useRef(null);
+  const isMountedRef = useRef(true);
 
-        if (requestedLevel) {
-          params.append("level", requestedLevel);
-        }
+  const fetchLogs = async (requestedPage = page) => {
+    console.log("fetchLogs called", { applicationId, requestedPage });
 
-        const response = await axiosInstance.get(
-          `/applications/${appName}/logs?${params.toString()}`,
-          { signal: controller.signal },
-        );
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
 
-        const responseLogs = Array.isArray(response.data?.logs)
-          ? response.data.logs
-          : Array.isArray(response.data?.data)
-            ? response.data.data
-            : Array.isArray(response.data)
-              ? response.data
-              : [];
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
-        setLogs(responseLogs);
-        setTotalPages(Math.max(1, Number(response.data?.totalPages || 1)));
-      } catch (error) {
-        const isCanceled =
-          error?.code === "ERR_CANCELED" || error?.name === "CanceledError";
-        if (!isCanceled) {
-          toast.error("Failed to load logs");
-        }
-      } finally {
-        if (abortControllerRef.current === controller) {
-          abortControllerRef.current = null;
-        }
-        setIsLoading(false);
-      }
-    },
-    [appName, page, level],
-  );
+    if (isMountedRef.current) {
+      setLoading(true);
+      setError("");
+    }
 
-  const postLog = async (message) => {
-    return axiosInstance.post(
-      `/applications/${appName}/logs`,
-      {
-        level: "INFO",
-        message,
-      },
-      {
-        headers: {
-          "x-api-key": user?.apiKey,
-          "Content-Type": "application/json",
+    try {
+      const response = await axiosInstance.get(
+        `/applications/${applicationId}/logs`,
+        {
+          params: {
+            page: requestedPage,
+            limit: 15,
+          },
+          signal: controller.signal,
         },
-      },
-    );
+      );
+
+      const responseLogs = Array.isArray(response?.data?.logs)
+        ? response?.data?.logs
+        : Array.isArray(response?.data)
+          ? response?.data
+          : [];
+
+      const responsePage = Number(response?.data?.page || requestedPage || 1);
+      const responseTotalPages = Math.max(
+        1,
+        Number(response?.data?.totalPages || 1),
+      );
+
+      if (isMountedRef.current) {
+        setLogs(Array.isArray(responseLogs) ? responseLogs : []);
+        setPage(responsePage > 0 ? responsePage : 1);
+        setTotalPages(responseTotalPages);
+      }
+    } catch (fetchError) {
+      const isCancelled =
+        fetchError?.code === "ERR_CANCELED" ||
+        fetchError?.name === "CanceledError";
+
+      if (!isCancelled && isMountedRef.current) {
+        setError(fetchError?.response?.data?.message || "Failed to fetch logs.");
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+    }
   };
 
   const createOneLog = async () => {
-    if (isCreating) return;
-    setIsCreating(true);
+    console.log("createOneLog called", { applicationId, createLevel });
+
+    if (lockRef.current) {
+      return;
+    }
+
+    const normalizedMessage = createMessage.trim();
+    if (!normalizedMessage) {
+      setError("Log name/message is required.");
+      return;
+    }
+
+    lockRef.current = true;
+
+    if (isMountedRef.current) {
+      setLoading(true);
+      setError("");
+    }
+
     try {
-      const timestamp = Date.now();
-      await postLog(`UI smoke log ${timestamp}`);
-      toast.success("Log created");
-      await loadLogs({ page, level });
-    } catch {
-      toast.error("Failed to create log");
+      await axiosInstance.post(
+        `/applications/${applicationId}/logs`,
+        {
+          level: createLevel,
+          message: normalizedMessage,
+        },
+        {
+          headers: {
+            "x-api-key": userFromStorage?.apiKey ?? "",
+          },
+        },
+      );
+
+      if (isMountedRef.current) {
+        setCreateModalOpen(false);
+      }
+
+      await fetchLogs(page);
+    } catch (createError) {
+      if (isMountedRef.current) {
+        setError(
+          createError?.response?.data?.message || "Failed to create one log.",
+        );
+      }
     } finally {
-      setIsCreating(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+      lockRef.current = false;
     }
   };
 
   const createTenLogs = async () => {
-    if (isCreating) return;
-    setIsCreating(true);
-    try {
-      const timestamp = Date.now();
-      for (let index = 0; index < 10; index += 1) {
-        await postLog(`UI smoke log ${timestamp}-${index + 1}`);
-      }
-      toast.success("10 logs created");
-      await loadLogs({ page, level });
-    } catch {
-      toast.error("Failed to create logs");
-    } finally {
-      setIsCreating(false);
-    }
-  };
+    console.log("createTenLogs called", { applicationId, createLevel });
 
-  const handleCreateOneLog = () => createOneLog();
-
-  const handleCreateTenLogs = () => createTenLogs();
-
-  const handleDeleteLog = async (logId) => {
-    if (!window.confirm("Are you sure you want to delete this log?")) return;
-
-    if (isDeleting) return;
-    setIsDeleting(true);
-    try {
-      await axiosInstance.delete(`/applications/${appName}/logs/${logId}`);
-      toast.success("Log deleted successfully");
-      await loadLogs({ page, level });
-    } catch {
-      toast.error("Failed to delete log");
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
-  const handleEditLog = async (e) => {
-    e.preventDefault();
-    if (!editData.message.trim()) return toast.error("Message is required");
-
-    setIsEditing(true);
-    try {
-      await axiosInstance.put(`/applications/${appName}/logs/${editData.id}`, {
-        level: editData.level,
-        message: editData.message,
-      });
-      toast.success("Log updated successfully!");
-      setShowEditModal(false);
-      await loadLogs({ page, level });
-    } catch {
-      toast.error("Failed to update log");
-    } finally {
-      setIsEditing(false);
-    }
-  };
-
-  const handleClearLogs = async () => {
-    if (
-      !window.confirm(
-        "Are you sure you want to delete ALL logs for this application? This action cannot be undone.",
-      )
-    ) {
+    if (lockRef.current) {
       return;
     }
 
-    try {
-      await axiosInstance.delete(`/applications/${appName}/logs`);
-      setLogs([]);
-      setTotalPages(1);
-      setPage(1);
-      toast.success("All logs cleared successfully");
-      await loadLogs({ page: 1, level: "" });
-    } catch {
-      toast.error("Failed to clear logs");
+    const normalizedMessage = createMessage.trim();
+    if (!normalizedMessage) {
+      setError("Log name/message is required.");
+      return;
     }
+
+    lockRef.current = true;
+
+    if (isMountedRef.current) {
+      setLoading(true);
+      setError("");
+    }
+
+    try {
+      for (let index = 0; index < 10; index += 1) {
+        await axiosInstance.post(
+          `/applications/${applicationId}/logs`,
+          {
+            level: createLevel,
+            message: `${normalizedMessage} #${index + 1}`,
+          },
+          {
+            headers: {
+              "x-api-key": userFromStorage?.apiKey ?? "",
+            },
+          },
+        );
+      }
+
+      if (isMountedRef.current) {
+        setCreateModalOpen(false);
+      }
+
+      await fetchLogs(page);
+    } catch (createError) {
+      if (isMountedRef.current) {
+        setError(
+          createError?.response?.data?.message || "Failed to create ten logs.",
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+      lockRef.current = false;
+    }
+  };
+
+  const deleteLog = async (logId) => {
+    console.log("deleteLog called", { applicationId, logId });
+
+    if (!logId) {
+      return;
+    }
+
+    if (lockRef.current) {
+      return;
+    }
+
+    lockRef.current = true;
+
+    if (!window.confirm("Delete this log?")) {
+      lockRef.current = false;
+      return;
+    }
+
+    if (isMountedRef.current) {
+      setLoading(true);
+      setError("");
+    }
+
+    try {
+      await axiosInstance.delete(`/applications/${applicationId}/logs/${logId}`);
+
+      const nextPage = Array.isArray(logs) && logs.length === 1 && page > 1
+        ? page - 1
+        : page;
+
+      await fetchLogs(nextPage);
+    } catch (deleteError) {
+      if (isMountedRef.current) {
+        setError(deleteError?.response?.data?.message || "Failed to delete log.");
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+      lockRef.current = false;
+    }
+  };
+
+  const updateLog = async () => {
+    console.log("updateLog called", { applicationId, editLogId, editLevel });
+
+    if (lockRef.current) {
+      return;
+    }
+
+    const normalizedMessage = editMessage.trim();
+    if (!editLogId || !normalizedMessage) {
+      setError("Valid log message is required.");
+      return;
+    }
+
+    lockRef.current = true;
+
+    if (isMountedRef.current) {
+      setLoading(true);
+      setError("");
+    }
+
+    try {
+      await axiosInstance.put(`/applications/${applicationId}/logs/${editLogId}`, {
+        level: editLevel,
+        message: normalizedMessage,
+      });
+
+      if (isMountedRef.current) {
+        setEditModalOpen(false);
+      }
+
+      await fetchLogs(page);
+    } catch (updateError) {
+      if (isMountedRef.current) {
+        setError(updateError?.response?.data?.message || "Failed to update log.");
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+      lockRef.current = false;
+    }
+  };
+
+  const goToPage = async (nextPage) => {
+    if (loading || lockRef.current) {
+      return;
+    }
+
+    const safeNextPage = Math.max(1, Math.min(nextPage, totalPages));
+    if (safeNextPage === page) {
+      return;
+    }
+
+    await fetchLogs(safeNextPage);
+  };
+
+  const openCreateModal = (mode) => {
+    if (loading || lockRef.current) {
+      return;
+    }
+    setCreateMode(mode === "ten" ? "ten" : "one");
+    setCreateMessage("");
+    setCreateLevel("INFO");
+    setCreateModalOpen(true);
+  };
+
+  const openEditModal = (log) => {
+    if (!log?._id || loading || lockRef.current) {
+      return;
+    }
+    setEditLogId(log?._id || "");
+    setEditMessage(log?.message || "");
+    setEditLevel(log?.level || "INFO");
+    setEditModalOpen(true);
+  };
+
+  const onSubmitCreate = async (event) => {
+    event.preventDefault();
+    if (createMode === "ten") {
+      await createTenLogs();
+      return;
+    }
+    await createOneLog();
+  };
+
+  const onSubmitEdit = async (event) => {
+    event.preventDefault();
+    await updateLog();
   };
 
   useEffect(() => {
-    console.log("LogsPage effect trigger", { appName, page, level });
-    loadLogs();
+    isMountedRef.current = true;
+    fetchLogs(1);
+
     return () => {
+      isMountedRef.current = false;
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
+        abortControllerRef.current = null;
       }
     };
-  }, [loadLogs]);
+  }, [applicationId]);
 
-  // Client side filtering for search since backend might not have text search implemented yet
-  const filteredLogs = Array.isArray(logs)
-    ? logs.filter((log) =>
-        log?.message?.toLowerCase().includes(search.toLowerCase()),
-      )
-    : [];
-
-  const getLevelColor = (level) => {
-    switch (level) {
-      case "ERROR":
-        return "bg-red-100 text-red-800 border-red-200";
-      case "WARN":
-        return "bg-amber-100 text-amber-800 border-amber-200";
-      case "INFO":
-        return "bg-green-100 text-green-800 border-green-200";
-      default:
-        return "bg-gray-100 text-gray-800 border-gray-200";
-    }
-  };
-
-  const columns = [
-    {
-      accessorKey: "createdAt",
-      header: "Time",
-      cell: (info) => (
-        <span className="text-gray-500 text-sm whitespace-nowrap">
-          {new Date(info.getValue()).toLocaleString()}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "level",
-      header: "Level",
-      cell: (info) => (
-        <span
-          className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${getLevelColor(info.getValue())}`}
-        >
-          {info.getValue()}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "message",
-      header: "Message",
-      cell: (info) => (
-        <span className="font-mono text-sm text-gray-800">
-          {info.getValue()}
-        </span>
-      ),
-    },
-    {
-      id: "actions",
-      header: "Actions",
-      cell: (info) => (
-        <div className="flex space-x-2">
-          <button
-            onClick={() => {
-              setEditData({
-                id: info.row.original._id,
-                level: info.row.original.level,
-                message: info.row.original.message,
-              });
-              setShowEditModal(true);
-            }}
-            className="text-indigo-500 hover:text-indigo-700 font-medium text-xs bg-indigo-50 px-3 py-1 rounded transition-colors"
-          >
-            Edit
-          </button>
-          <button
-            onClick={() => handleDeleteLog(info.row.original._id)}
-            className="text-red-500 hover:text-red-700 font-medium text-xs bg-red-50 px-3 py-1 rounded transition-colors"
-          >
-            Delete
-          </button>
-        </div>
-      ),
-    },
-  ];
-
-  const table = useReactTable({
-    data: filteredLogs,
-    columns,
-    getCoreRowModel: getCoreRowModel(),
-  });
+  const safeLogs = Array.isArray(logs) ? logs : [];
 
   return (
     <div className="space-y-6">
@@ -316,222 +368,268 @@ export default function Logs() {
             <ArrowLeft className="w-5 h-5" />
           </Link>
           <div>
-            <h1 className="text-2xl font-bold text-gray-900 flex items-center">
-              {appName} <span className="mx-2 text-gray-300">/</span> Logs
+            <h1 className="text-2xl font-bold text-gray-900">
+              {applicationId} Logs
             </h1>
             <p className="mt-1 text-sm text-gray-500">
-              View and filter logs for this application.
+              Backend-synced log list with simple stable controls.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-2">
           <button
-            onClick={handleCreateOneLog}
-            disabled={isCreating}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center shadow-sm disabled:opacity-60"
+            type="button"
+            onClick={() => openCreateModal("one")}
+            disabled={loading}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
           >
-            <Plus className="w-4 h-4 mr-2" />
-            {isCreating ? "Working..." : "Create One Log"}
+            Create One Log
           </button>
           <button
-            onClick={handleCreateTenLogs}
-            disabled={isCreating}
-            className="bg-white border border-gray-200 text-gray-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm disabled:opacity-50 flex items-center"
+            type="button"
+            onClick={() => openCreateModal("ten")}
+            disabled={loading}
+            className="bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
           >
-            <Layers3 className="w-4 h-4 mr-2" />
             Create 10 Logs
           </button>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      ) : null}
+
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-gray-200">
+            <thead className="bg-gray-50">
+              <tr>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
+                  Message
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
+                  Level
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
+                  Created At
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wide">
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200 bg-white">
+              {Array.isArray(safeLogs) && safeLogs.length > 0 ? (
+                safeLogs.map((log) => (
+                  <tr key={log?._id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 text-sm text-gray-900 font-mono">
+                      {log?.message ?? "-"}
+                    </td>
+                    <td className="px-6 py-4 text-sm text-gray-700">
+                      {log?.level ?? "-"}
+                    </td>
+                    <td className="px-6 py-4 text-sm text-gray-600 whitespace-nowrap">
+                      {log?.createdAt
+                        ? new Date(log?.createdAt).toLocaleString()
+                        : "-"}
+                    </td>
+                    <td className="px-6 py-4 text-sm">
+                      <div className="flex items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(log)}
+                          disabled={loading || !log?._id}
+                          className="text-indigo-600 hover:text-indigo-700 disabled:opacity-50"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteLog(log?._id)}
+                          disabled={loading || !log?._id}
+                          className="text-red-600 hover:text-red-700 disabled:opacity-50"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td
+                    colSpan={4}
+                    className="px-6 py-10 text-center text-sm text-gray-500"
+                  >
+                    {loading ? "Loading logs..." : "No logs found."}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-6 py-3">
           <button
-            onClick={handleClearLogs}
-            disabled={logs.length === 0 || isLoading || isCreating}
-            className="bg-white border border-gray-200 text-gray-700 hover:bg-red-50 hover:text-red-600 hover:border-red-200 px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm disabled:opacity-50"
+            type="button"
+            onClick={() => goToPage(page - 1)}
+            disabled={loading || page <= 1}
+            className="rounded-md border border-gray-300 bg-white px-3 py-1 text-sm text-gray-700 disabled:opacity-50"
           >
-            Clear All
+            Previous
+          </button>
+          <span className="text-sm text-gray-600">
+            Page {page} of {Math.max(1, totalPages)}
+          </span>
+          <button
+            type="button"
+            onClick={() => goToPage(page + 1)}
+            disabled={loading || page >= totalPages}
+            className="rounded-md border border-gray-300 bg-white px-3 py-1 text-sm text-gray-700 disabled:opacity-50"
+          >
+            Next
           </button>
         </div>
       </div>
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
-        <div className="flex flex-col sm:flex-row gap-4 justify-between items-center">
-          <div className="flex items-center space-x-2 w-full sm:w-auto">
-            <div className="relative">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search messages..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none w-full sm:w-64"
-              />
+      {createModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-gray-900">
+                {createMode === "ten" ? "Create 10 Logs" : "Create One Log"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                disabled={loading}
+                className="text-gray-500 hover:text-gray-700 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
-          </div>
 
-          <div className="flex items-center space-x-2 w-full sm:w-auto">
-            <Filter className="w-4 h-4 text-gray-400" />
-            <select
-              value={level}
-              onChange={(e) => {
-                setLevel(e.target.value);
-                setPage(1);
-              }}
-              className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none bg-white"
-            >
-              <option value="">All Levels</option>
-              <option value="INFO">INFO</option>
-              <option value="WARN">WARN</option>
-              <option value="ERROR">ERROR</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {isLoading && logs.length === 0 ? (
-        <div className="flex justify-center p-12">
-          <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
-        </div>
-      ) : filteredLogs.length === 0 ? (
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-12 text-center flex flex-col items-center">
-          <div className="bg-gray-50 p-4 rounded-full mb-4">
-            <Terminal className="w-8 h-8 text-gray-400" />
-          </div>
-          <h3 className="text-lg font-medium text-gray-900 mb-2">
-            No logs found
-          </h3>
-          <p className="text-gray-500 max-w-sm mx-auto">
-            {search || level
-              ? "No logs match your current filters."
-              : "This application hasn't received any logs yet."}
-          </p>
-        </div>
-      ) : (
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                {table.getHeaderGroups().map((headerGroup) => (
-                  <tr key={headerGroup.id}>
-                    {headerGroup.headers.map((header) => (
-                      <th
-                        key={header.id}
-                        className="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                      >
-                        {header.isPlaceholder
-                          ? null
-                          : flexRender(
-                              header.column.columnDef.header,
-                              header.getContext(),
-                            )}
-                      </th>
-                    ))}
-                  </tr>
-                ))}
-              </thead>
-              <tbody className="bg-white divide-y divide-gray-200">
-                {table.getRowModel().rows.map((row) => (
-                  <tr
-                    key={row.id}
-                    className="hover:bg-gray-50 transition-colors"
-                  >
-                    {row.getVisibleCells().map((cell) => (
-                      <td
-                        key={cell.id}
-                        className="px-6 py-4 whitespace-nowrap text-sm text-gray-500"
-                      >
-                        {flexRender(
-                          cell.column.columnDef.cell,
-                          cell.getContext(),
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pagination Controls */}
-          <div className="bg-gray-50 px-6 py-3 flex items-center justify-between border-t border-gray-200">
-            <button
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              disabled={page === 1}
-              className="px-3 py-1 border border-gray-300 rounded text-sm disabled:opacity-50"
-            >
-              Previous
-            </button>
-            <span className="text-sm text-gray-500">
-              Page {page} of {totalPages}
-            </span>
-            <button
-              onClick={() => setPage((p) => p + 1)}
-              disabled={page >= totalPages}
-              className="px-3 py-1 border border-gray-300 rounded text-sm disabled:opacity-50"
-            >
-              Next
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Edit Log Modal */}
-      {showEditModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Edit Log</h2>
-            <form onSubmit={handleEditLog} className="space-y-4">
+            <form onSubmit={onSubmitCreate} className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Log Level
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Log Name / Message
+                </label>
+                <input
+                  type="text"
+                  value={createMessage}
+                  onChange={(event) => setCreateMessage(event.target.value)}
+                  placeholder="e.g. payment-processed"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                  maxLength={200}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Log Type
                 </label>
                 <select
-                  value={editData.level}
-                  onChange={(e) =>
-                    setEditData({ ...editData, level: e.target.value })
-                  }
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none bg-white"
+                  value={createLevel}
+                  onChange={(event) => setCreateLevel(event.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 >
                   <option value="INFO">INFO</option>
                   <option value="WARN">WARN</option>
                   <option value="ERROR">ERROR</option>
                 </select>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Message
-                </label>
-                <textarea
-                  value={editData.message}
-                  onChange={(e) =>
-                    setEditData({ ...editData, message: e.target.value })
-                  }
-                  rows={3}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-shadow resize-none"
-                  required
-                />
-              </div>
-              <div className="flex justify-end space-x-3 mt-6">
+
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowEditModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+                  onClick={() => setCreateModalOpen(false)}
+                  disabled={loading}
+                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={isEditing}
-                  className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors flex items-center"
+                  disabled={loading}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  {isEditing ? (
-                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  ) : null}
-                  Save Changes
+                  {createMode === "ten" ? "Create 10" : "Create"}
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+      ) : null}
+
+      {editModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-gray-900">Edit Log</h2>
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(false)}
+                disabled={loading}
+                className="text-gray-500 hover:text-gray-700 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={onSubmitEdit} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Log Name / Message
+                </label>
+                <input
+                  type="text"
+                  value={editMessage}
+                  onChange={(event) => setEditMessage(event.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                  maxLength={200}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Log Type
+                </label>
+                <select
+                  value={editLevel}
+                  onChange={(event) => setEditLevel(event.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                >
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditModalOpen(false)}
+                  disabled={loading}
+                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
